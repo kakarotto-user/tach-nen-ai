@@ -3,8 +3,10 @@ package com.tachnen.app.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
 import com.tachnen.app.core.SampleSizeCalculator
@@ -33,12 +35,35 @@ object ImageLoader {
         val resolver = context.contentResolver
         val displayName = queryDisplayName(context, uri)
 
+        // Prefer ImageDecoder on Android 9+ (API 28+): single-pass decode with automatic
+        // EXIF orientation, HEIF/AVIF/WebP support, and exact software ARGB_8888 output.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                val source = ImageDecoder.createSource(resolver, uri)
+                val decoded = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val (targetW, targetH) = SampleSizeCalculator.calculateTargetSize(
+                        srcWidth = info.size.width,
+                        srcHeight = info.size.height,
+                        maxSide = maxSide
+                    )
+                    decoder.setTargetSize(targetW, targetH)
+                }
+                val argbBitmap = ensureSoftwareArgb8888(decoded)
+                return@withContext LoadedImage(bitmap = argbBitmap, displayName = displayName)
+            } catch (_: Exception) {
+                // Fall back to BitmapFactory + ExifInterface below
+            }
+        }
+
         val boundsOptions = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
-        resolver.openInputStream(uri)?.use { stream ->
+        val boundsStream = resolver.openInputStream(uri)
+            ?: throw IOException("Không thể mở ảnh từ thư viện.")
+        boundsStream.use { stream ->
             BitmapFactory.decodeStream(stream, null, boundsOptions)
-        } ?: throw IOException("Không thể mở ảnh từ thư viện.")
+        }
 
         val srcWidth = boundsOptions.outWidth
         val srcHeight = boundsOptions.outHeight
@@ -51,7 +76,9 @@ object ImageLoader {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
 
-        val decoded = resolver.openInputStream(uri)?.use { stream ->
+        val decodeStream = resolver.openInputStream(uri)
+            ?: throw IOException("Không thể mở ảnh từ thư viện.")
+        val decoded = decodeStream.use { stream ->
             BitmapFactory.decodeStream(stream, null, decodeOptions)
         } ?: throw IOException("Không thể giải mã ảnh.")
 
@@ -65,14 +92,7 @@ object ImageLoader {
             oriented.recycle()
         }
 
-        val argbBitmap = if (finalBitmap.config != Bitmap.Config.ARGB_8888) {
-            val copy = finalBitmap.copy(Bitmap.Config.ARGB_8888, false)
-            finalBitmap.recycle()
-            copy
-        } else {
-            finalBitmap
-        }
-
+        val argbBitmap = ensureSoftwareArgb8888(finalBitmap)
         LoadedImage(bitmap = argbBitmap, displayName = displayName)
     }
 
@@ -86,6 +106,16 @@ object ImageLoader {
             return source
         }
         return Bitmap.createScaledBitmap(source, targetW, targetH, true)
+    }
+
+    private fun ensureSoftwareArgb8888(bitmap: Bitmap): Bitmap {
+        return if (bitmap.config != Bitmap.Config.ARGB_8888) {
+            val copy = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            bitmap.recycle()
+            copy
+        } else {
+            bitmap
+        }
     }
 
     private fun applyExifOrientation(context: Context, uri: Uri, bitmap: Bitmap): Bitmap {
