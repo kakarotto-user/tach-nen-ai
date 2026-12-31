@@ -1,0 +1,72 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest
+
+      - name: Build Debug & Release APKs
+        run: ./gradlew assembleDebug assembleRelease
+
+      - name: Prepare named APK files
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/TachNenAI-v1.0.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/TachNenAI-debug.apk
+          ls -lh dist/
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TachNenAI-v1.0.0-apk
+          path: dist/TachNenAI-v1.0.0.apk
+          retention-days: 30
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TachNenAI-debug-apk
+          path: dist/TachNenAI-debug.apk
+          retention-days: 30
+
+      - name: Publish direct-download GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.0"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/TachNenAI-v1.0.0.apk dist/TachNenAI-debug.apk --clobber
+          else
+            gh release create "$TAG" dist/TachNenAI-v1.0.0.apk dist/TachNenAI-debug.apk \
+              --title "Tách Nền AI v1.0.0" \
+              --notes "Tải trực tiếp tệp **TachNenAI-v1.0.0.apk** về điện thoại Android và mở để cài đặt. Hỗ trợ chọn 1 hoặc nhiều ảnh, tách nền PNG trong suốt bằng Google ML Kit, lưu thẳng vào Pictures/TachNen."
+          fi
